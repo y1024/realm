@@ -2,14 +2,20 @@ name: release
 on:
   push:
     tags:
-      - 'v*.*.*'
+      - "v*.*.*"
 
 jobs:
-  release-corss:
-    runs-on: ubuntu-22.04
+  release:
+    runs-on: >-
+      ${{  
+        contains(matrix.target, 'apple') && 'macos-latest' ||
+        contains(matrix.target, 'windows') && 'windows-latest' ||
+        'ubuntu-22.04'
+      }}
     strategy:
       matrix:
         target:
+          # cross
           - x86_64-unknown-linux-gnu
           - x86_64-unknown-linux-musl
           - x86_64-pc-windows-gnu
@@ -25,40 +31,7 @@ jobs:
           - armv7-unknown-linux-gnueabihf
           - armv7-unknown-linux-musleabi
           - armv7-unknown-linux-musleabihf
-    steps:
-      - uses: actions/checkout@v4
-      - name: install toolchain
-        uses: dtolnay/rust-toolchain@master
-        with:
-            toolchain: nightly
-            targets: ${{ matrix.target }}
-      - name: install cross
-        run: cargo install cross --git https://github.com/cross-rs/cross
-      - name: compile
-        run: cross build --release --target=${{ matrix.target }}
-      - name: pack unix binary
-        if: ${{ !contains(matrix.target, 'windows') }}
-        run: |
-          mkdir -p release-${{ matrix.target }}
-          cd release-${{ matrix.target }}
-          tar -C ../target/${{ matrix.target }}/release -zcf realm-${{ matrix.target }}.tar.gz realm
-      - name: pack windows binary
-        if: ${{ contains(matrix.target, 'windows') }}
-        run: |
-          mkdir -p release-${{ matrix.target }}
-          cd release-${{ matrix.target }}
-          tar -C ../target/${{ matrix.target }}/release -zcf realm-${{ matrix.target }}.tar.gz realm.exe
-      - name: release
-        uses: softprops/action-gh-release@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          files: release-${{ matrix.target }}/*
-  release-corss-mips:
-    runs-on: ubuntu-22.04
-    strategy:
-      matrix:
-        target:
+          # mips
           - mips-unknown-linux-gnu
           - mips-unknown-linux-musl
           - mipsel-unknown-linux-gnu
@@ -67,81 +40,54 @@ jobs:
           - mips64-unknown-linux-muslabi64
           - mips64el-unknown-linux-gnuabi64
           - mips64el-unknown-linux-muslabi64
-    steps:
-      - uses: actions/checkout@v4
-      - name: install toolchain
-        uses: dtolnay/rust-toolchain@master
-        with:
-            toolchain: nightly
-            targets: 'x86_64-unknown-linux-gnu'
-      - name: install cross
-        run: cargo install cross --git https://github.com/cross-rs/cross
-      - name: compile
-        run: RUSTFLAGS='-C target-feature=-crt-static' cross build --profile=release-thin --no-default-features --features default-ring --target=${{ matrix.target }}
-      - name: pack unix-mips binary
-        run: |
-          mkdir -p release-${{ matrix.target }}
-          cd release-${{ matrix.target }}
-          tar -C ../target/${{ matrix.target }}/release-thin -zcf realm-${{ matrix.target }}.tar.gz realm
-      - name: release
-        uses: softprops/action-gh-release@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          files: release-${{ matrix.target }}/*
-  release-windows:
-    runs-on: windows-latest
-    strategy:
-      matrix:
-        target:
+          # windows
           - x86_64-pc-windows-msvc
-    steps:
-      - uses: actions/checkout@v4
-      - name: install toolchain
-        uses: dtolnay/rust-toolchain@master
-        with:
-            toolchain: nightly
-            targets: ${{ matrix.target }}
-      - name: compile
-        run: cargo build --release --target=${{ matrix.target }}
-      - name: pack
-        run: |
-          mkdir -p release-${{ matrix.target }}
-          cd release-${{ matrix.target }}
-          tar -C ../target/${{ matrix.target }}/release/ -zcf realm-${{ matrix.target }}.tar.gz realm.exe
-      - name: release
-        uses: softprops/action-gh-release@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          files: release-${{ matrix.target }}/*
-  release-apple:
-    runs-on: macos-latest
-    env:
-        IPHONEOS_DEPLOYMENT_TARGET: "17.5"
-    strategy:
-      matrix:
-        target:
+          # apple
           - x86_64-apple-darwin
           - aarch64-apple-darwin
           - aarch64-apple-ios
     steps:
-      - uses: actions/checkout@v4
-      - name: install toolchain
-        uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@v6
+      - run: mkdir -p out/${{ matrix.target }}
+      # cross
+      - name: build cross
+        if: |
+          !contains(matrix.target, 'mips') &&
+          !contains(matrix.target, 'apple') &&
+          !contains(matrix.target, 'windows')
+        uses: ./.github/actions/build/cross
         with:
-            toolchain: nightly
-            targets: ${{ matrix.target }}
-      - name: compile
-        run: cargo build --release --target=${{ matrix.target }}
-      - name: pack
+          target: ${{ matrix.target }}
+          outdir: out/${{ matrix.target }}
+      # mips
+      - name: build mips
+        if: contains(matrix.target, 'mips')
+        uses: ./.github/actions/build/mips
+        with:
+          target: ${{ matrix.target }}
+          outdir: out/${{ matrix.target }}
+      # windows
+      - name: build windows
+        if: contains(matrix.target, 'windows')
+        uses: ./.github/actions/build/windows
+        with:
+          target: ${{ matrix.target }}
+          outdir: out/${{ matrix.target }}
+      # apple
+      - name: build apple
+        if: contains(matrix.target, 'apple')
+        uses: ./.github/actions/build/apple
+        with:
+          target: ${{ matrix.target }}
+          outdir: out/${{ matrix.target }}
+      # finalize
+      - name: gzip binaries
         run: |
-          mkdir -p release-${{ matrix.target }}
-          cd release-${{ matrix.target }}
-          tar -C ../target/${{ matrix.target }}/release/ -zcf realm-${{ matrix.target }}.tar.gz realm
+          tar -C out/${{ matrix.target }} -zcf out/${{ matrix.target }}/realm-${{ matrix.target }}.tar.gz realm
+          tar -C out/${{ matrix.target }} -zcf out/${{ matrix.target }}/realm-slim-${{ matrix.target }}.tar.gz realm-slim
       - name: release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          files: release-${{ matrix.target }}/*
+          files: out/${{ matrix.target }}/*.tar.gz
